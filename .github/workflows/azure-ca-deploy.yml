@@ -41,8 +41,7 @@ env:
 
   # ===== アプリ設定 =====
   IMAGE_REPOSITORY: yf-mcp-server
-  BUILD_CONTEXT: .
-  APP_YAML: deploy/yf-eastblue-mcp.yaml
+  APP_YAML: deploy/yf-mcp.yaml
 
 jobs:
   build-and-deploy:
