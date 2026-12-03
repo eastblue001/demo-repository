@@ -1,4 +1,0 @@
-
-Usage
-| where IsBillable == true
-| summarize IngestedMB = sum(Quantity)
