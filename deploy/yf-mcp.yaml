@@ -1,0 +1,97 @@
+# Azure Container Apps YAML
+location: japaneast
+name: yf-eastblue-mcp
+type: Microsoft.App/containerApps
+
+identity:
+  type: UserAssigned
+  userAssignedIdentities: {}
+
+properties:
+  managedEnvironmentId: __REPLACED_BY_WORKFLOW__
+  workloadProfileName: Consumption
+
+  configuration:
+    activeRevisionsMode: Single
+    maxInactiveRevisions: 100
+
+    ingress:
+      external: true
+      targetPort: 8000
+      transport: Auto
+      allowInsecure: false
+      clientCertificateMode: Ignore
+      stickySessions:
+        affinity: none
+      traffic:
+        - weight: 100
+          latestRevision: true
+
+    registries:
+      - server: acrsqlmcpeastbluesv01.azurecr.io
+        identity: __REPLACED_BY_WORKFLOW__
+
+    secrets:
+      - name: appi-conn
+        value: __REPLACED_BY_WORKFLOW__
+
+  template:
+    containers:
+      - name: yf-eastblue-mcp
+        image: __REPLACED_BY_WORKFLOW__
+        env:
+          - name: HOST
+            value: "0.0.0.0"
+          - name: PORT
+            value: "8000"
+          - name: LOG_LEVEL
+            value: INFO
+          - name: MCP_STATELESS_HTTP
+            value: "true"
+          - name: MCP_JSON_RESPONSE
+            value: "false"
+          - name: MAX_HISTORY_ROWS
+            value: "5000"
+          - name: YF_TIMEOUT_SECONDS
+            value: "20"
+          - name: APPLICATIONINSIGHTS_CONNECTION_STRING
+            secretRef: appi-conn
+        resources:
+          cpu: 0.5
+          memory: 1Gi
+        probes:
+          - type: Liveness
+            tcpSocket:
+              port: 8000
+            initialDelaySeconds: 0
+            periodSeconds: 10
+            failureThreshold: 3
+            successThreshold: 1
+            timeoutSeconds: 5
+          - type: Readiness
+            tcpSocket:
+              port: 8000
+            initialDelaySeconds: 0
+            periodSeconds: 5
+            failureThreshold: 48
+            successThreshold: 1
+            timeoutSeconds: 5
+          - type: Startup
+            tcpSocket:
+              port: 8000
+            initialDelaySeconds: 1
+            periodSeconds: 1
+            failureThreshold: 240
+            successThreshold: 1
+            timeoutSeconds: 3
+
+    scale:
+      minReplicas: 1
+      maxReplicas: 3
+      cooldownPeriod: 300
+      pollingInterval: 30
+      rules:
+        - name: http-scaler
+          http:
+            metadata:
+              concurrentRequests: "10"
