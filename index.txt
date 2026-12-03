@@ -1,0 +1,11 @@
+
+let DailyCapGB = 0.023;
+let ThresholdPercent = 1.0;
+Usage
+| where TimeGenerated >= startofday(now())
+| where IsBillable == true
+| summarize UsedGB = sum(Quantity) / 1000.0
+| extend DailyCapGB = DailyCapGB
+| extend UsagePercent = UsedGB / DailyCapGB * 100.0
+| where UsagePercent >= ThresholdPercent
+| project UsedGB, DailyCapGB, UsagePercent
