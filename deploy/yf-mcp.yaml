@@ -1,97 +1,311 @@
-# Azure Container Apps YAML
-location: japaneast
-name: yf-eastblue-mcp
-type: Microsoft.App/containerApps
+name: Build and Deploy YahooFinance MCP
 
-identity:
-  type: UserAssigned
-  userAssignedIdentities: {}
+on:
+  workflow_dispatch:
+    inputs:
+      dept_rg:
+        description: "部署リソースグループ（Container App / App Insights の配置先）"
+        required: false
+        default: "rg-aca"
+        type: string
+      law_name:
+        description: "Log Analytics ワークスペース名"
+        required: false
+        default: "law-aca"
+        type: string
+      law_rg:
+        description: "Log Analytics のリソースグループ（空なら dept_rg と同じ）"
+        required: false
+        default: ""
+        type: string
 
-properties:
-  managedEnvironmentId: __REPLACED_BY_WORKFLOW__
-  workloadProfileName: Consumption
+permissions:
+  id-token: write
+  contents: read
 
-  configuration:
-    activeRevisionsMode: Single
-    maxInactiveRevisions: 100
+concurrency:
+  group: deploy-${{ inputs.dept_rg || 'rg-aca' }}-yf-eastblue-mcp
+  cancel-in-progress: false
 
-    ingress:
-      external: true
-      targetPort: 8000
-      transport: Auto
-      allowInsecure: false
-      clientCertificateMode: Ignore
-      stickySessions:
-        affinity: none
-      traffic:
-        - weight: 100
-          latestRevision: true
+env:
+  # ===== 共通基盤（CAE_ID / UAM_ID は GitHub Secrets）=====
+  ACR_NAME: acrsqlmcpeastbluesv01
+  ACR_SERVER: acrsqlmcpeastbluesv01.azurecr.io
 
-    registries:
-      - server: acrsqlmcpeastbluesv01.azurecr.io
-        identity: __REPLACED_BY_WORKFLOW__
+  # ===== 部署リソースの既定値（push 時・入力省略時に使用）=====
+  DEFAULT_DEPT_RG: rg-aca
+  DEFAULT_LAW_NAME: law-aca
+  CONTAINER_APP_NAME: yf-eastblue-mcp
+  APP_INSIGHTS_NAME: appi-yf-eastblue-mcp
+  LOCATION: japaneast
 
-    secrets:
-      - name: appi-conn
-        value: __REPLACED_BY_WORKFLOW__
+  # ===== アプリ設定 =====
+  IMAGE_REPOSITORY: yf-mcp-server
+  APP_YAML: deploy/yf-mcp.yaml
 
-  template:
-    containers:
-      - name: yf-eastblue-mcp
-        image: __REPLACED_BY_WORKFLOW__
+jobs:
+  build-and-deploy:
+    runs-on: ubuntu-latest
+    environment: dev
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      # ---------- パラメータの決定 ----------
+      - name: Resolve Parameters
         env:
-          - name: HOST
-            value: "0.0.0.0"
-          - name: PORT
-            value: "8000"
-          - name: LOG_LEVEL
-            value: INFO
-          - name: MCP_STATELESS_HTTP
-            value: "true"
-          - name: MCP_JSON_RESPONSE
-            value: "false"
-          - name: MAX_HISTORY_ROWS
-            value: "5000"
-          - name: YF_TIMEOUT_SECONDS
-            value: "20"
-          - name: APPLICATIONINSIGHTS_CONNECTION_STRING
-            secretRef: appi-conn
-        resources:
-          cpu: 0.5
-          memory: 1Gi
-        probes:
-          - type: Liveness
-            tcpSocket:
-              port: 8000
-            initialDelaySeconds: 0
-            periodSeconds: 10
-            failureThreshold: 3
-            successThreshold: 1
-            timeoutSeconds: 5
-          - type: Readiness
-            tcpSocket:
-              port: 8000
-            initialDelaySeconds: 0
-            periodSeconds: 5
-            failureThreshold: 48
-            successThreshold: 1
-            timeoutSeconds: 5
-          - type: Startup
-            tcpSocket:
-              port: 8000
-            initialDelaySeconds: 1
-            periodSeconds: 1
-            failureThreshold: 240
-            successThreshold: 1
-            timeoutSeconds: 3
+          IN_DEPT_RG: ${{ inputs.dept_rg }}
+          IN_LAW_NAME: ${{ inputs.law_name }}
+          IN_LAW_RG: ${{ inputs.law_rg }}
+        run: |
+          set -euo pipefail
 
-    scale:
-      minReplicas: 1
-      maxReplicas: 3
-      cooldownPeriod: 300
-      pollingInterval: 30
-      rules:
-        - name: http-scaler
-          http:
-            metadata:
-              concurrentRequests: "10"
+          DEPT_RG="${IN_DEPT_RG:-$DEFAULT_DEPT_RG}"
+          LOG_ANALYTICS_NAME="${IN_LAW_NAME:-$DEFAULT_LAW_NAME}"
+          LAW_RG="${IN_LAW_RG:-$DEPT_RG}"
+
+          for v in "$DEPT_RG" "$LAW_RG" "$LOG_ANALYTICS_NAME"; do
+            if ! [[ "$v" =~ ^[A-Za-z0-9._()-]{1,90}$ ]]; then
+              echo "::error::不正なリソース名です: $v"
+              exit 1
+            fi
+          done
+
+          {
+            echo "DEPT_RG=$DEPT_RG"
+            echo "LOG_ANALYTICS_NAME=$LOG_ANALYTICS_NAME"
+            echo "LAW_RG=$LAW_RG"
+            echo "IMAGE=${ACR_SERVER}/${IMAGE_REPOSITORY}:${GITHUB_SHA}"
+          } >> "$GITHUB_ENV"
+
+          echo "DEPT_RG            = $DEPT_RG"
+          echo "LOG_ANALYTICS_NAME = $LOG_ANALYTICS_NAME"
+          echo "LAW_RG             = $LAW_RG"
+          echo "IMAGE              = ${ACR_SERVER}/${IMAGE_REPOSITORY}:${GITHUB_SHA}"
+
+      # ---------- Azure ログイン (OIDC) ----------
+      - name: Azure Login
+        uses: azure/login@v2
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+
+      - name: Install Azure CLI Extensions
+        run: |
+          az config set extension.use_dynamic_install=yes_without_prompt
+          az extension add --name containerapp --upgrade --only-show-errors
+          az extension add --name application-insights --upgrade --only-show-errors
+
+      # ---------- 共通基盤の確認 ----------
+      - name: Check Shared Environment
+        env:
+          CAE_ID: ${{ secrets.CAE_ID }}
+          UAM_ID: ${{ secrets.UAM_ID }}
+        run: |
+          set -euo pipefail
+
+          if [ -z "${CAE_ID}" ] || [ -z "${UAM_ID}" ]; then
+            echo "::error::GitHub Secret の CAE_ID または UAM_ID が未設定です"
+            exit 1
+          fi
+
+          ENV_STATE=$(az containerapp env show --ids "$CAE_ID" \
+            --query properties.provisioningState -o tsv)
+          echo "Environment state: $ENV_STATE"
+          if [ "$ENV_STATE" != "Succeeded" ]; then
+            echo "::error::Container Apps Environment is not ready ($ENV_STATE)"
+            exit 1
+          fi
+
+          az identity show --ids "$UAM_ID" --query name -o tsv > /dev/null
+
+      # ---------- 部署リソースの準備 ----------
+      - name: Ensure Resource Groups
+        run: |
+          set -euo pipefail
+          for RG in "$DEPT_RG" "$LAW_RG"; do
+            if [ "$(az group exists --name "$RG")" != "true" ]; then
+              echo "Creating resource group: $RG"
+              az group create --name "$RG" --location "$LOCATION" --output none
+            fi
+          done
+
+      - name: Ensure Log Analytics Workspace
+        id: law
+        run: |
+          set -euo pipefail
+
+          if ! az monitor log-analytics workspace show \
+              --resource-group "$LAW_RG" \
+              --workspace-name "$LOG_ANALYTICS_NAME" >/dev/null 2>&1; then
+            echo "Creating Log Analytics workspace: $LAW_RG/$LOG_ANALYTICS_NAME"
+            az monitor log-analytics workspace create \
+              --resource-group "$LAW_RG" \
+              --workspace-name "$LOG_ANALYTICS_NAME" \
+              --location "$LOCATION" \
+              --output none
+          fi
+
+          LAW_ID=$(az monitor log-analytics workspace show \
+            --resource-group "$LAW_RG" \
+            --workspace-name "$LOG_ANALYTICS_NAME" \
+            --query id -o tsv)
+
+          echo "lawId=$LAW_ID" >> "$GITHUB_OUTPUT"
+
+      - name: Ensure Application Insights
+        env:
+          LAW_ID: ${{ steps.law.outputs.lawId }}
+        run: |
+          set -euo pipefail
+
+          if ! az monitor app-insights component show \
+              --app "$APP_INSIGHTS_NAME" \
+              --resource-group "$DEPT_RG" >/dev/null 2>&1; then
+            echo "Creating Application Insights..."
+            az monitor app-insights component create \
+              --app "$APP_INSIGHTS_NAME" \
+              --resource-group "$DEPT_RG" \
+              --location "$LOCATION" \
+              --kind web \
+              --application-type web \
+              --workspace "$LAW_ID" \
+              --output none
+          else
+            CURRENT_LAW=$(az monitor app-insights component show \
+              --app "$APP_INSIGHTS_NAME" \
+              --resource-group "$DEPT_RG" \
+              --query workspaceResourceId -o tsv)
+
+            if [ "${CURRENT_LAW,,}" != "${LAW_ID,,}" ]; then
+              echo "Re-linking Application Insights to: $LAW_ID"
+              az monitor app-insights component update \
+                --app "$APP_INSIGHTS_NAME" \
+                --resource-group "$DEPT_RG" \
+                --workspace "$LAW_ID" \
+                --output none
+            fi
+          fi
+
+      # ---------- イメージのビルドと push ----------
+      - name: Get Runner Public IP
+        id: ip
+        run: echo "ip=$(curl -s https://api.ipify.org)" >> "$GITHUB_OUTPUT"
+
+      - name: Allow Runner IP to ACR
+        run: |
+          az acr network-rule add \
+            --name "$ACR_NAME" \
+            --ip-address "${{ steps.ip.outputs.ip }}" \
+            --output none
+
+      - name: ACR Login (wait for firewall propagation)
+        run: |
+          for i in $(seq 1 12); do
+            if az acr login --name "$ACR_NAME"; then
+              echo "ACR login succeeded"
+              exit 0
+            fi
+            echo "Retry $i/12 ..."
+            sleep 10
+          done
+          echo "::error::ACR login failed"
+          exit 1
+
+      - name: Build and Push Image
+        run: |
+          set -euo pipefail
+          docker build \
+            --platform linux/amd64 \
+            --label "org.opencontainers.image.revision=${GITHUB_SHA}" \
+            -t "$IMAGE" \
+            "$BUILD_CONTEXT"
+          docker push "$IMAGE"
+
+      # ---------- YAML の差し込み ----------
+      - name: Render Container App YAML
+        env:
+          CAE_ID: ${{ secrets.CAE_ID }}
+          UAM_ID: ${{ secrets.UAM_ID }}
+        run: |
+          set -euo pipefail
+
+          APPI_CONN=$(az monitor app-insights component show \
+            --app "$APP_INSIGHTS_NAME" \
+            --resource-group "$DEPT_RG" \
+            --query connectionString -o tsv)
+          echo "::add-mask::$APPI_CONN"
+          export APPI_CONN
+
+          cp "$APP_YAML" app.rendered.yaml
+
+          yq -i '.properties.managedEnvironmentId = strenv(CAE_ID)' app.rendered.yaml
+          yq -i '.identity.userAssignedIdentities = {strenv(UAM_ID): {}}' app.rendered.yaml
+          yq -i '.properties.configuration.registries[0].identity = strenv(UAM_ID)' app.rendered.yaml
+          yq -i '(.properties.configuration.secrets[] | select(.name == "appi-conn") | .value) = strenv(APPI_CONN)' app.rendered.yaml
+          yq -i '.properties.template.containers[0].image = strenv(IMAGE)' app.rendered.yaml
+
+          if grep -q "__REPLACED_BY_WORKFLOW__" app.rendered.yaml; then
+            echo "::error::置換されていないプレースホルダーがあります"
+            exit 1
+          fi
+
+      # ---------- デプロイ ----------
+      - name: Deploy Container App
+        run: |
+          set -euo pipefail
+
+          if az containerapp show -n "$CONTAINER_APP_NAME" -g "$DEPT_RG" >/dev/null 2>&1; then
+            echo "Updating existing Container App in $DEPT_RG ..."
+            az containerapp update \
+              -n "$CONTAINER_APP_NAME" -g "$DEPT_RG" \
+              --yaml app.rendered.yaml --output none
+          else
+            echo "Creating Container App in $DEPT_RG ..."
+            az containerapp create \
+              -n "$CONTAINER_APP_NAME" -g "$DEPT_RG" \
+              --yaml app.rendered.yaml --output none
+          fi
+
+      # ---------- 検証 ----------
+      - name: Verify Latest Revision
+        run: |
+          DEPLOYED_IMAGE=$(az containerapp show -n "$CONTAINER_APP_NAME" -g "$DEPT_RG" \
+            --query "properties.template.containers[0].image" -o tsv)
+          if [ "$DEPLOYED_IMAGE" != "$IMAGE" ]; then
+            echo "::error::Deployed image ($DEPLOYED_IMAGE) != expected ($IMAGE)"
+            exit 1
+          fi
+
+          for i in $(seq 1 30); do
+            LATEST=$(az containerapp show -n "$CONTAINER_APP_NAME" -g "$DEPT_RG" \
+              --query properties.latestRevisionName -o tsv)
+            READY=$(az containerapp show -n "$CONTAINER_APP_NAME" -g "$DEPT_RG" \
+              --query properties.latestReadyRevisionName -o tsv)
+
+            echo "latest=$LATEST ready=$READY"
+            if [ -n "$LATEST" ] && [ "$LATEST" = "$READY" ]; then
+              az containerapp show -n "$CONTAINER_APP_NAME" -g "$DEPT_RG" \
+                --query "{revision:properties.latestRevisionName, fqdn:properties.configuration.ingress.fqdn, status:properties.runningStatus}" \
+                -o table
+              exit 0
+            fi
+            sleep 10
+          done
+
+          echo "::error::Revision did not become ready. Check revision status / ImagePull errors."
+          az containerapp revision list -n "$CONTAINER_APP_NAME" -g "$DEPT_RG" -o table
+          exit 1
+
+      # ---------- 後片付け ----------
+      - name: Cleanup
+        if: always()
+        run: |
+          rm -f app.rendered.yaml
+          if [ -n "${{ steps.ip.outputs.ip }}" ]; then
+            az acr network-rule remove \
+              --name "$ACR_NAME" \
+              --ip-address "${{ steps.ip.outputs.ip }}" --output none || true
+          fi
