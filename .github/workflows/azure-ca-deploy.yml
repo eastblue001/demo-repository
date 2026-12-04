@@ -214,6 +214,40 @@ jobs:
           echo "::error::ACR login failed"
           exit 1
 
+      - name: Wait for ACR firewall propagation
+        run: |
+          set -uo pipefail
+          # 許可済みなら /v2/ は 401（認証要求）、拒否中なら 403
+          OK=0
+          for i in $(seq 1 60); do
+            CODE=$(curl -s -o /dev/null -w "%{http_code}" "https://${ACR_SERVER}/v2/")
+            if [ "$CODE" = "401" ] || [ "$CODE" = "200" ]; then
+              OK=$((OK+1))
+            else
+              OK=0
+            fi
+            echo "try=$i code=$CODE consecutive_ok=$OK"
+            # 連続 10 回成功したら反映済みとみなす
+            if [ "$OK" -ge 10 ]; then
+              exit 0
+            fi
+            sleep 5
+          done
+          echo "::error::ACR firewall rule was not propagated in time"
+          exit 1
+
+      - name: ACR Login
+        run: |
+          for i in $(seq 1 12); do
+            if az acr login --name "$ACR_NAME"; then
+              exit 0
+            fi
+            echo "Retry $i/12 ..."
+            sleep 10
+          done
+          echo "::error::ACR login failed"
+          exit 1
+
       - name: Build and Push Image
         run: |
           set -euo pipefail
@@ -221,7 +255,18 @@ jobs:
             --platform linux/amd64 \
             --label "org.opencontainers.image.revision=${GITHUB_SHA}" \
             -t "$IMAGE" .
-          docker push "$IMAGE"
+
+          # push は再実行しても問題ない（送信済みの layer はスキップされる）
+          for i in $(seq 1 8); do
+            if docker push "$IMAGE"; then
+              echo "Push succeeded"
+              exit 0
+            fi
+            echo "Push failed. Retry $i/8 after 20s ..."
+            sleep 20
+          done
+          echo "::error::docker push failed"
+          exit 1
 
       # ---------- YAML の差し込み ----------
       - name: Render Container App YAML
