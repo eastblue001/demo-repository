@@ -35,7 +35,7 @@ properties:
 
   template:
     containers:
-      - name: __REPLACED_BY_WORKFLOW__
+      - name: yf-eastblue-02
         image: __REPLACED_BY_WORKFLOW__
         env:
           - name: HOST
