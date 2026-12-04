@@ -220,8 +220,7 @@ jobs:
           docker build \
             --platform linux/amd64 \
             --label "org.opencontainers.image.revision=${GITHUB_SHA}" \
-            -t "$IMAGE" \
-            "$BUILD_CONTEXT"
+            -t "$IMAGE" .
           docker push "$IMAGE"
 
       # ---------- YAML の差し込み ----------
