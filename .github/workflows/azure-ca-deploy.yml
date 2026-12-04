@@ -242,10 +242,12 @@ jobs:
 
           yq -i '.properties.managedEnvironmentId = strenv(CAE_ID)' app.rendered.yaml
           yq -i '.identity.userAssignedIdentities = {strenv(UAM_ID): {}}' app.rendered.yaml
+          yq -i '.name = strenv(CONTAINER_APP_NAME)' app.rendered.yaml
           yq -i '.properties.configuration.registries[0].identity = strenv(UAM_ID)' app.rendered.yaml
           yq -i '(.properties.configuration.secrets[] | select(.name == "appi-conn") | .value) = strenv(APPI_CONN)' app.rendered.yaml
+          yq -i '.properties.template.containers[0].name = strenv(CONTAINER_APP_NAME)' app.rendered.yaml
           yq -i '.properties.template.containers[0].image = strenv(IMAGE)' app.rendered.yaml
-
+          
           if grep -q "__REPLACED_BY_WORKFLOW__" app.rendered.yaml; then
             echo "::error::置換されていないプレースホルダーがあります"
             exit 1
