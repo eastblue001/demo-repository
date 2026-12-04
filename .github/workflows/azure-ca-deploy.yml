@@ -24,7 +24,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: deploy-${{ inputs.dept_rg || 'rg-aca' }}-yf-eastblue-mcp
+  group: deploy-${{ inputs.dept_rg || 'rg-aca' }}-yf-eastblue-mcpv2
   cancel-in-progress: false
 
 env:
@@ -35,8 +35,8 @@ env:
   # ===== 部署リソースの既定値（push 時・入力省略時に使用）=====
   DEFAULT_DEPT_RG: rg-aca
   DEFAULT_LAW_NAME: law-aca
-  CONTAINER_APP_NAME: yf-eastblue-mcp
-  APP_INSIGHTS_NAME: appi-yf-eastblue-mcp
+  CONTAINER_APP_NAME: yf-eastblue-mcpv2
+  APP_INSIGHTS_NAME: appi-yf-eastblue-mcpv2
   LOCATION: japaneast
 
   # ===== アプリ設定 =====
@@ -220,7 +220,8 @@ jobs:
           docker build \
             --platform linux/amd64 \
             --label "org.opencontainers.image.revision=${GITHUB_SHA}" \
-            -t "$IMAGE" .
+            -t "$IMAGE" \
+            "$BUILD_CONTEXT"
           docker push "$IMAGE"
 
       # ---------- YAML の差し込み ----------
